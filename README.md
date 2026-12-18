@@ -106,3 +106,39 @@ sudo docker stats --no-stream
 로그를 공유하기 전 민감한 값을 제거한다. 이전 버전으로 복구하려면 `.env`에서
 `BACKEND_TAG`를 이전에 정상 실행된 SHA로 바꾸고 배포 명령을 다시 실행한다.
 BE만 중지할 때는 `sudo docker compose stop backend`를 사용한다.
+
+## Nginx 시세 프록시 (선택)
+
+도메인과 TLS를 준비하기 전 서버 내부에서 전달 경로를 점검한다. 호스트의
+`127.0.0.1:8081`에서만 수신하고 `app` 네트워크로 `backend:8080`에 연결한다.
+보안 그룹에 8081을 추가하지 않는다. Vercel 연결과 외부 HTTPS 공개는 별도 작업이다.
+
+로컬에서 Docker Compose v2.24.4 이상, curl, Python 3으로 아래 테스트를 실행한다.
+모의 백엔드와 임시 포트를 사용하며 종료 시 테스트 컨테이너와 네트워크를 정리한다.
+백엔드 없이 시작한 뒤 시세 경로와 쿼리 전달, SSE 첫 이벤트 도착, 미허용 요청 차단을 검사한다.
+다른 IP의 모의 백엔드로 교체한 뒤 프록시 재시작 없이 요청이 다시 성공하는지도 확인한다.
+
+```bash
+sh tests/proxy.sh
+```
+
+EC2에서는 이 변경을 반영하고 기존 백엔드가 실행 중일 때 아래 순서로 확인한다.
+이미지를 교체하거나 데이터 서비스를 재시작할 필요가 없다.
+
+```bash
+cd /opt/imhear/infra
+sudo docker compose --profile proxy config -q &&
+sudo docker compose --profile proxy up -d --wait nginx &&
+curl -fsS http://127.0.0.1:8081/healthz
+curl -i http://127.0.0.1:8081/api/v1/quotes/005930
+curl -i http://127.0.0.1:8081/actuator/health
+```
+
+- `/healthz`의 `ok`는 프록시 자체의 상태다. 백엔드 상태는 기존 8080에서 확인한다.
+- 6자리 종목 코드의 현재가, 스냅샷, 분봉, SSE 스트림 GET만 전달한다.
+  시세 데이터가 없거나 기능이 꺼져 있으면 8080의 동일 경로 응답과 비교한다.
+- 프록시의 `/actuator/health`는 404가 정상이다. 인증과 Swagger 경로도 차단한다.
+- 백엔드 교체 시 Docker DNS 캐시는 최대 5초간 이전 주소를 가리킬 수 있다.
+  이때 요청이 일시적으로 실패하거나 기존 SSE 연결이 끊길 수 있다.
+- 설정을 변경하면 `sudo docker compose exec nginx nginx -t && sudo docker compose exec nginx nginx -s reload`로 적용한다.
+  프록시만 중지하려면 `sudo docker compose stop nginx`를 실행한다.
