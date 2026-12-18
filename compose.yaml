@@ -136,6 +136,20 @@ services:
       start_period: 60s
       test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/actuator/health"]
 
+  nginx:
+    restart: unless-stopped
+    profiles: [proxy]
+    image: nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    networks: [app]
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:8081:80"
+    volumes:
+      - ./nginx:/etc/nginx/conf.d:ro
+    healthcheck:
+      <<: *check
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+
 networks:
   app: {}
   data:
