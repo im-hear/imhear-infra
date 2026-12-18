@@ -1,7 +1,7 @@
 # ImHear 개발 서버
 
 EC2 한 대에서 시세와 문서 저장소를 실행한다. DATA의 develop 기준 이미지와 계정을 사용한다.
-애플리케이션, 스키마 마이그레이션, Kafka 토픽 생성은 별도 단계다.
+백엔드는 선택 실행한다. 스키마 마이그레이션, Kafka 토픽 생성은 별도 단계다.
 
 ## EC2 최초 실행
 
@@ -48,3 +48,61 @@ sudo docker compose ps
 sudo docker stats --no-stream
 df -h /data
 ```
+
+## 백엔드 실행
+
+기본 실행은 데이터 서비스 4개만 시작한다. 백엔드는 `backend` 프로필로 분리했다.
+[BE #36](https://github.com/im-hear/imhear-backend/issues/36)의 main 게시가 성공한 뒤
+EC2에서 실행한다. 기존 서버에서는 `.env`를 다시 생성하지 않는다.
+
+### 최초 준비
+
+`/opt/imhear/infra`에서 아래 명령으로 백엔드 설정 파일을 한 번만 복사한다.
+이미 존재하면 기존 설정을 유지한다.
+
+```bash
+cd /opt/imhear/infra
+test -e backend.env || install -m 600 backend.env.example backend.env
+sudo docker compose --profile backend config -q
+```
+
+- `.env`에 `BACKEND_TAG`를 추가하지 않으면 `latest`를 사용한다. 특정 버전을 배포하려면
+  BE의 main 게시 작업이 만든 40자리 커밋 SHA를 `BACKEND_TAG` 값으로 지정한다.
+- `backend.env`에는 BE 기능 설정과 앱 전용 자격 증명만 넣는다. 두 환경 파일은 커밋하지 않는다.
+  Redis 비밀번호는 기존 `.env`에서 가져온다. DB 관리자나 DATA 소유자 비밀번호를 복사하지 않는다.
+- 기본값은 서버 기동 점검용이다. 시세와 문서 조회는 DATA 스키마와 별도 읽기 계정을 준비한 뒤
+  `MARKET_DB_*`, `DOCUMENTS_DB_*`의 사용자와 비밀번호를 채우고 해당 기능을 켠다.
+  회원 기능과 시세 이벤트 소비에는 별도 쓰기 스키마와 계정, 기능별 키 또는 토픽 준비가 필요하다.
+- BE는 내부 `data`와 외부 통신용 `app` 네트워크를 사용한다. 데이터 서비스가 모두 healthy가 된 뒤 기동한다.
+  JVM 힙은 128~384MiB, 컨테이너 한도는 768MiB이며 재시작 정책은 `unless-stopped`다.
+
+비공개 GHCR 패키지는 읽기 권한이 있는 계정으로 인증한다. EC2에서 Docker를 sudo로 실행하므로
+로그인도 같은 권한으로 한다. 인프라 저장소용 SSH 키는 이미지 인증에 쓰이지 않는다.
+
+```bash
+read -rp 'GitHub username: ' gh_user
+read -rsp 'GHCR read token: ' gh_token
+echo
+printf '%s' "$gh_token" | sudo docker login ghcr.io -u "$gh_user" --password-stdin
+unset gh_token
+```
+
+### 배포 및 점검
+
+```bash
+mountpoint /data &&
+sudo docker compose pull backend &&
+sudo docker compose up -d --wait --wait-timeout 240 backend &&
+curl -fsS http://127.0.0.1:8080/actuator/health
+sudo docker compose --profile backend ps -a
+sudo docker stats --no-stream
+```
+
+호스트의 8080 포트는 루프백에만 바인딩한다. EC2 보안 그룹에 8080을 열지 않는다.
+`healthy`와 응답의 `"status":"UP"`으로 기동을 확인한다. 비활성 기능의 DB 권한이나 데이터 조회는
+별도로 검증한다. 이미지에는 헬스 체크용 curl이 필요하다.
+
+기동에 실패하면 `sudo docker compose logs --tail 80 backend`로 원인을 확인한다.
+로그를 공유하기 전 민감한 값을 제거한다. 이전 버전으로 복구하려면 `.env`에서
+`BACKEND_TAG`를 이전에 정상 실행된 SHA로 바꾸고 배포 명령을 다시 실행한다.
+BE만 중지할 때는 `sudo docker compose stop backend`를 사용한다.

@@ -105,6 +105,38 @@ services:
       interval: 30s
       test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
 
+  backend:
+    <<: *service
+    profiles: [backend]
+    image: ghcr.io/im-hear/imhear-backend:${BACKEND_TAG:-latest}
+    networks: [app, data]
+    ports:
+      - "127.0.0.1:8080:8080"
+    mem_limit: 768m
+    env_file:
+      - ./backend.env
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms128m -Xmx384m -XX:+ExitOnOutOfMemoryError"
+      MARKET_DB_URL: "jdbc:mysql://mysql:3306/market_data?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&connectTimeout=2000&socketTimeout=3000"
+      DOCUMENTS_DB_URL: "jdbc:postgresql://postgres:5432/imhear_documents?sslmode=disable"
+      MARKET_REDIS_HOST: redis
+      MARKET_REDIS_PORT: "6379"
+      MARKET_REDIS_PASSWORD: ${REDIS_PASSWORD:?required}
+      MEMBER_REDIS_HOST: redis
+      MEMBER_REDIS_PORT: "6379"
+      MEMBER_REDIS_PASSWORD: ${REDIS_PASSWORD:?required}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      mysql: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+    healthcheck:
+      <<: *check
+      start_period: 60s
+      test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8080/actuator/health"]
+
 networks:
+  app: {}
   data:
     internal: true
