@@ -3,3 +3,9 @@
 !.env.example
 .DS_Store
 backend.env
+
+# ACME state and private keys
+*.pem
+*.key
+letsencrypt/
+.imhear-tls*/

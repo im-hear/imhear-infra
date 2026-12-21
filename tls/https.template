@@ -1,0 +1,18 @@
+server {
+    listen 443 ssl default_server;
+    server_name @IP@;
+    if ($host != @IP@) { return 421; }
+    server_tokens off;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_certificate /etc/letsencrypt/live/imhear/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/imhear/privkey.pem;
+    access_log /var/log/nginx/access.log minimal;
+    client_max_body_size 1m;
+    client_body_timeout 15s;
+    client_header_timeout 15s;
+    send_timeout 30s;
+    proxy_send_timeout 15s;
+    proxy_hide_header Cache-Control;
+    include /etc/nginx/conf.d/snippets/market.inc;
+    include /etc/nginx/conf.d/snippets/public.inc;
+}
