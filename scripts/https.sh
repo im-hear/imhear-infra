@@ -17,14 +17,11 @@ fingerprint() {
 }
 
 served() {
-    # Only the local leaf fingerprint is compared here. External tests check trust.
-    python3 - "$port" <<'PYTHON' | fingerprint
+    python3 - "$port" "$ip" "${test_ca:-}" <<'PYTHON' | fingerprint
 import socket, ssl, sys
 with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5) as sock:
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    with ctx.wrap_socket(sock) as conn:
+    ctx = ssl.create_default_context(cafile=sys.argv[3] or None)
+    with ctx.wrap_socket(sock, server_hostname=sys.argv[2]) as conn:
         print(ssl.DER_cert_to_PEM_cert(conn.getpeercert(binary_form=True)))
 PYTHON
 }
@@ -35,7 +32,7 @@ activate() {
     openssl x509 -in "$cert" -noout -checkend 0
     openssl x509 -in "$cert" -noout -checkip "$ip" | grep -F 'does match certificate'
     expected=$(fingerprint < "$cert")
-    if [[ ! -f "$TLS_ROOT/sites/https.conf" || $(served 2>/dev/null) != "$expected" ]]; then
+    if [[ ${1:-} == reload || ! -f "$TLS_ROOT/sites/https.conf" || $(served 2>/dev/null) != "$expected" ]]; then
         render https
         compose exec -T nginx nginx -t
         compose exec -T nginx nginx -s reload
@@ -74,6 +71,7 @@ main() {
             compose up -d --no-deps --wait nginx
             compose exec -T nginx nginx -s reload
             ;;
+        reload) activate reload ;;
         staging) issue --dry-run ;;
         issue)
             issue
@@ -89,7 +87,7 @@ main() {
             fi
             return "$failed"
             ;;
-        *) echo "Usage: $0 bootstrap|staging|issue|renew" >&2; exit 2 ;;
+        *) echo "Usage: $0 bootstrap|staging|issue|renew|reload" >&2; exit 2 ;;
     esac
 }
 
