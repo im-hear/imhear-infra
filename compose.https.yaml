@@ -1,0 +1,18 @@
+# Add only on the public host. The ordinary proxy remains loopback-only.
+services:
+  nginx:
+    ports:
+      - "80:8088"
+      - "443:443"
+    volumes:
+      - ${TLS_ROOT:-/var/lib/imhear-tls}/sites:/etc/imhear/sites:ro
+      - ${TLS_ROOT:-/var/lib/imhear-tls}/webroot:/var/www/acme:ro
+      - ${TLS_ROOT:-/var/lib/imhear-tls}/certs/live:/etc/letsencrypt/live:ro
+      - ${TLS_ROOT:-/var/lib/imhear-tls}/certs/archive:/etc/letsencrypt/archive:ro
+
+  certbot:
+    profiles: [acme]
+    image: certbot/certbot:v5.4.0@sha256:c23159d30afdd9c97960578aa4654f5901de6cae394958f894074dedd55e599d
+    volumes:
+      - ${TLS_ROOT:-/var/lib/imhear-tls}/webroot:/var/www/acme
+      - ${TLS_ROOT:-/var/lib/imhear-tls}/certs:/etc/letsencrypt

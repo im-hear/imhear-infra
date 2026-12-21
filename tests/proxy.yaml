@@ -19,6 +19,13 @@ services:
       - |
         import http.server, time
         class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers['Content-Length'])).decode()
+                fields = ['Cookie', 'Authorization', 'Origin', 'X-CSRF-TOKEN', 'X-Forwarded-Proto']
+                self.send_response(201)
+                self.send_header('Set-Cookie', 'test=ok; Secure; HttpOnly')
+                self.end_headers()
+                self.wfile.write('|'.join([body] + [self.headers.get(f, '') for f in fields]).encode())
             def do_GET(self):
                 stream = self.path.endswith('/stream')
                 self.send_response(200)
