@@ -103,3 +103,34 @@ services:
     volumes:
       - ./scripts/market-reference.py:/app/market-reference.py:ro
     entrypoint: [python, -u, /app/market-reference.py]
+
+  market-history-init:
+    <<: *worker
+    profiles: [history]
+    restart: "no"
+    environment: *store
+    depends_on:
+      mysql: {condition: service_healthy}
+    command: [market-backfill, --init]
+
+  market-backfill:
+    <<: *worker
+    profiles: [history]
+    networks: [app, data]
+    env_file:
+      - ./collector.env
+      - path: ./history.env
+        required: false
+    environment:
+      MARKET_PROVIDER: kiwoom
+      KIWOOM_ENV: paper
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: market_data
+      MYSQL_USER: imhear_market_history
+    depends_on:
+      mysql: {condition: service_healthy}
+      market-history-init: {condition: service_completed_successfully}
+    volumes:
+      - ./scripts/market-backfill.py:/app/market-backfill.py:ro
+    command: [python, -u, /app/market-backfill.py]

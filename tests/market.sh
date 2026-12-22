@@ -7,7 +7,7 @@ root=$(mktemp -d)
 project="imhear-market-test-$$"
 mkdir "$root/scripts"
 cp compose.yaml compose.market.yaml "$root/"
-cp scripts/market-{accounts.sh,session.py,reference.py,reference-account.sh} "$root/scripts/"
+cp scripts/market-{accounts.sh,session.py,reference.py,reference-account.sh,backfill.py,history-account.sh} "$root/scripts/"
 cp backend.env.example "$root/backend.env"
 cd "$root"
 export MYSQL_ROOT_PASSWORD=test MYSQL_PASSWORD=test POSTGRES_PASSWORD=test DOCUMENT_PG_PASSWORD=test REDIS_PASSWORD=test
@@ -42,6 +42,8 @@ services:
     volumes: !override [test-redis:/data]
   kafka:
     volumes: !override [test-kafka:/var/lib/kafka/data]
+  market-backfill:
+    networks: !override [data]
   market-reference:
     networks: !override [data]
   market-collector:
@@ -57,7 +59,7 @@ YAML
 compose() { docker compose -p "$project" -f compose.yaml -f compose.market.yaml -f isolated.yaml "$@"; }
 cleanup() {
     if [ "$?" -ne 0 ]; then compose logs --tail 8 market-init market-collector market-process market-raw market-outbox; fi
-    compose --profile reference down --timeout 5 -v
+    compose --profile reference --profile history down --timeout 5 -v
     rm -rf "$root"
 }
 trap cleanup EXIT
@@ -65,12 +67,13 @@ docker compose -f compose.yaml -f compose.market.yaml --profile backend config -
 # The opt-in worker must not be required by the ordinary profile.
 if compose config --services | grep -Fx market-reference; then exit 1; fi
 python3 -c 'import secrets; print("MYSQL_PASSWORD=" + secrets.token_hex(32))' > reference.env
-compose --profile reference config --format json | python3 -c '
+python3 -c 'import secrets; print("MYSQL_PASSWORD=" + secrets.token_hex(32))' > history.env
+compose --profile reference --profile history config --format json | python3 -c '
 import json, sys
 services = json.load(sys.stdin)["services"]
 for name, svc in services.items():
     env = svc.get("environment", {})
-    assert ("KIWOOM_APP_SECRET" in env) == (name in {"market-collector", "market-reference"})
+    assert ("KIWOOM_APP_SECRET" in env) == (name in {"market-collector", "market-reference", "market-backfill"})
     if name.startswith("market-"):
         assert not svc.get("ports") and "MYSQL_ROOT_PASSWORD" not in env
         assert set(svc["networks"]) == {"data"}
@@ -81,6 +84,35 @@ compose up -d --wait --wait-timeout 180 market-collector
 bash scripts/market-accounts.sh
 bash scripts/market-accounts.sh
 compose run --rm --no-deps market-init
+compose run --rm --no-deps market-history-init
+bash scripts/market-history-account.sh
+bash scripts/market-history-account.sh
+compose run -T --rm --no-deps market-backfill python - <<'PY'
+import runpy
+from datetime import datetime
+from imhear_market_data.minute_history import restore
+from imhear_market_data.storage import connect
+from pymysql import MySQLError
+worker=runpy.run_path("/app/market-backfill.py")
+assert worker["run"](["market-backfill","--help"]) == 0
+with connect() as db:
+    rows=[(datetime(2026,12,21),{"source":"kiwoom-rest-minute"})]
+    assert restore(db,"live-kiwoom-paper","005930",rows)==1
+    assert restore(db,"live-kiwoom-paper","005930",rows)==0
+    with db.cursor() as c:
+        for table in ["market_rest_bars","processing_bars"]:
+            try:
+                c.execute(f"DELETE FROM {table} WHERE 1=0")
+            except MySQLError as exc:
+                assert exc.args[0]==1142
+            else:
+                raise AssertionError("Unexpected DELETE grant")
+PY
+sed -n 's/^MARKET_DB_PASSWORD=//p' backend.env | compose exec -T mysql sh -ec '
+    read -r password
+    MYSQL_PWD="$password" exec mysql -h127.0.0.1 -uimhear_market_read market_data \
+        -e "SELECT COUNT(*) FROM market_rest_bars"
+'
 bash scripts/market-reference-account.sh
 bash scripts/market-reference-account.sh
 compose run --rm --no-deps market-reference 005930
