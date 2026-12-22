@@ -13,3 +13,4 @@ letsencrypt/
 collector.env
 __pycache__/
 reference.env
+history.env

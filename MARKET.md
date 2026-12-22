@@ -117,3 +117,42 @@ Worker는 기존 값을 변경하지 않으며 가격 수정·행 삭제 권한�
 DATA 환경에서 `python tests/market_session.py`와 `python tests/market_reference.py`로 거래일, 종료 처리와 예약 인자를 검증한다.
 `MARKET_DATA_IMAGE=imhear-market-data:<태그> bash tests/market.sh`는 별도 Compose 프로젝트에서
 가짜 키와 임시 볼륨을 사용한다. 외부 통신과 실제 구독을 차단하고 초기화 재실행, DB 권한, Kafka 토픽과 서비스 기동을 검사한다.
+
+## 과거 분봉 초기 복구와 장후 재수집 (#15)
+
+기본 프로필은 그대로 둔다. DATA #59를 포함한 이미지, BE #68과 FE #96이 준비된 뒤 적용한다.
+서버 모의 키가 없으면 초기화와 권한 확인까지만 가능하다. 개인 키는 사용하지 않는다.
+
+1. `MARKET_DATA_IMAGE`를 검증된 DATA 이미지로 고정한다. MySQL, market-init과
+   `scripts/market-accounts.sh`에서 생성한 기존 조회 계정이 준비되어야 한다.
+2. 앞에서 정의한 market_compose를 사용한다. DB 초기화 전용 컨테이너에 키움 키는 주입하지 않는다.
+
+```bash
+test -e history.env || (umask 077; set -C; printf 'MYSQL_PASSWORD=%s\n' "$(openssl rand -hex 32)" > history.env)
+market_compose --profile history config -q &&
+market_compose run --rm --no-deps market-history-init &&
+sudo bash scripts/market-history-account.sh
+```
+
+3. 이력 전용 계정은 processing_bars 조회, market_rest_bars 조회·등록만 가능하다.
+   BE 조회 계정에는 market_rest_bars SELECT만 추가한다. FE 배포 전에는
+   `backend.env`의 `MARKET_MINUTE_HISTORY_ENABLED=false`를 유지한다.
+4. 서버 전용 `collector.env`의 종목, 모의 키와 임시 휴장일을 확인하고 실행한다.
+
+```bash
+market_compose up -d --no-deps market-backfill
+market_compose logs --tail 50 market-backfill
+```
+
+기동 시 최근 일주일을 한 번 조회하고 매 거래일 한국 시간 20시 10분 이후 재조회한다.
+거래일과 무관하게 08시부터 09시 전까지는 전일 종가와 개장 구독을 위해 기동 작업을 연기한다.
+재시작해도 이미 저장한 분은 다시 추가하지 않는다. 동시 복구는 MySQL 잠금으로 제한하고
+DATA에서 요청 간격과 일시 오류 재시도를 관리한다. 종목별 first, last, inserted와 종료값을 확인한다.
+다른 수집기와 같은 키의 총 호출량은 별도로 확인한다. 전일 종가 수동 실행과 겹치지 않게 한다.
+
+- 특정 종목 재실행은 `market_compose exec -T market-backfill python /app/market-backfill.py 000660`.
+  등록된 종목만 지정한다. 08~09시에는 수동 실행도 거부한다.
+- 저장 확인 후 기존 backend.env의 `MARKET_MINUTE_HISTORY_ENABLED=true`를 반영하고
+  백엔드만 재기동한다. 1주 차트에서 5분봉과 이전 거래일, 최신 체결을 확인한다.
+- 복구를 중지하려면 `market_compose stop market-backfill`을 실행한다. 조회 전환을 취소하려면
+  위 스위치를 false로 돌리고 백엔드만 재기동한다. 기존 DB와 실시간 Worker는 유지한다.
