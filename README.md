@@ -158,13 +158,25 @@ documents.env.example을 documents.env(권한 600)에 복사하고 서로 다른
 roles 재실행은 세 계정의 암호를 갱신한다. 새 역할 이름과 기존 역할이 겹치지 않는지 확인한다.
 
 ~~~sh
+# 쓰기 작업 중지 및 백업 공간 확인 후, 실패하면 전환하지 않는다.
+sh scripts/document-backup.sh /data/backups
 docker compose -f compose.yaml -f compose.documents.yaml up -d --no-deps --wait postgres
 (set -a; . ./documents.env; sh scripts/document-db.sh roles)
 # DATA의 문서 및 RAG 마이그레이션을 기존 imhear_documents 소유자로 실행한 다음
 sh scripts/document-db.sh grants
+sh scripts/document-db.sh check
 ~~~
 
 cosine_distance=0을 확인한다. 수집은 document_collector, 색인은 document_indexer,
 검색은 rag_search 뷰 전용 document_reader를 사용한다. PostgreSQL을 재생성하는 배포에도
 compose.documents.yaml을 포함한다. 원복 시 Worker를 중지하고 백업한 확장 설치 전
 클러스터를 별도 경로에 복원해 확인한다. 데이터 볼륨을 삭제하지 않는다.
+
+
+백업 스크립트는 역할의 암호 해시까지 포함한 pg_dumpall 결과를 전용 디렉터리에 보관한다.
+저장소 밖의 접근 제한 경로를 사용하고 별도 보관소로 안전하게 복제한다.
+네트워크가 없는 임시 컨테이너에 전체 SQL을 복원하고 PostgreSQL 버전, 문서 테이블 수,
+vector 연산을 검사한다. 테이블별 데이터 일치 여부는 별도 확인한다.
+복원 검사 시 추가 디스크와 컨테이너 메모리(최대 384 MiB)가 필요하다.
+로컬에서는 sh tests/document-rollout.sh로 별도 볼륨에 표본을 넣어 전환을 검증한다.
+빌드된 DATA 이미지 태그를 DATA_IMAGE로 지정하면 초기화와 권한 검사도 두 번 실행한다.
