@@ -148,3 +148,23 @@ curl -i http://127.0.0.1:8081/actuator/health
 ## 키움 모의 시세
 
 [수집기·Worker 구성과 백엔드 연결](MARKET.md)은 별도 Compose 파일로 선택 실행한다.
+
+## 문서 DB와 벡터 검색 (#17)
+
+기존 PostgreSQL 17.12와 같은 버전의 pgvector 이미지를 선택적으로 적용한다.
+기존 DB 백업과 복원 리허설, 데이터 경로 및 아키텍처 확인 후 점검 시간에 실행한다.
+기존 /data/postgres를 유지한다. DB 포트는 외부에 공개하지 않는다.
+documents.env.example을 documents.env(권한 600)에 복사하고 서로 다른 긴 난수로 설정한다.
+roles 재실행은 세 계정의 암호를 갱신한다. 새 역할 이름과 기존 역할이 겹치지 않는지 확인한다.
+
+~~~sh
+docker compose -f compose.yaml -f compose.documents.yaml up -d --no-deps --wait postgres
+(set -a; . ./documents.env; sh scripts/document-db.sh roles)
+# DATA의 문서 및 RAG 마이그레이션을 기존 imhear_documents 소유자로 실행한 다음
+sh scripts/document-db.sh grants
+~~~
+
+cosine_distance=0을 확인한다. 수집은 document_collector, 색인은 document_indexer,
+검색은 rag_search 뷰 전용 document_reader를 사용한다. PostgreSQL을 재생성하는 배포에도
+compose.documents.yaml을 포함한다. 원복 시 Worker를 중지하고 백업한 확장 설치 전
+클러스터를 별도 경로에 복원해 확인한다. 데이터 볼륨을 삭제하지 않는다.
