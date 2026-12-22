@@ -25,7 +25,7 @@ location ~ "^/api/v1/quotes/[0-9]{6}/stream$" {
     proxy_read_timeout 45s;
 }
 
-location ~ "^/api/v1/(quotes/[0-9]{6}(/snapshot)?|bars/[0-9]{6})$" {
+location ~ "^/api/v1/(quotes/[0-9]{6}(/snapshot)?|bars/[0-9]{6}|market/(indices|ranking))$" {
     if ($request_method != GET) { return 405; }
     proxy_pass http://$backend$uri$is_args$args;
 }

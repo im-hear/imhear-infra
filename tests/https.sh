@@ -35,14 +35,17 @@ request() {
     curl --cacert "$cert" --max-time 5 -sS "$@"
 }
 id=22222222-2222-4222-8222-222222222222
-for path in 'quotes/005930' 'charts/005930?period=DAY&limit=2' news disclosures companies auth/csrf members/me accounts "accounts/$id/balance" "accounts/$id/order-drafts/$id"; do
+for path in market/indices market/ranking 'quotes/005930' 'charts/005930?period=DAY&limit=2' news disclosures companies auth/csrf members/me accounts "accounts/$id/balance" "accounts/$id/order-drafts/$id"; do
     test "$(request -f "$base/api/v1/$path")" = "/api/v1/$path"
 done
-for path in actuator/health healthz swagger-ui/index.html v3/api-docs api/v1/auth/unknown "api/v1/accounts/$id/orders"; do
+for path in api/v1/market/ranking/extra api/v1/market/unknown actuator/health healthz swagger-ui/index.html v3/api-docs api/v1/auth/unknown "api/v1/accounts/$id/orders"; do
     test "$(request -o /dev/null -w '%{http_code}' "$base/$path")" = 404
 done
 test "$(request -o /dev/null -w '%{http_code}' "$base/api/v1/auth/login")" = 405
 test "$(request -X POST -o /dev/null -w '%{http_code}' "$base/api/v1/news")" = 405
+for endpoint in indices ranking; do
+    test "$(request -X POST -o /dev/null -w '%{http_code}' "$base/api/v1/market/$endpoint")" = 405
+done
 headers="$TLS_ROOT/headers"
 test "$(request -D "$headers" -d 'payload' -H 'Cookie: test=1' -H 'Authorization: Bearer mock' \
     -H 'Origin: https://example.org' -H 'X-CSRF-TOKEN: value' -H 'X-Forwarded-Proto: http' \

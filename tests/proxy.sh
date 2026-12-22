@@ -13,13 +13,20 @@ compose exec -T nginx nginx -t
 base="http://$(compose port nginx 80)"
 test "$(curl -fsS --max-time 3 "$base/healthz")" = ok
 compose up -d --wait backend
-for path in /api/v1/quotes/005930 /api/v1/quotes/005930/snapshot '/api/v1/bars/005930?limit=2'; do
+for path in /api/v1/quotes/005930 /api/v1/quotes/005930/snapshot '/api/v1/bars/005930?limit=2' \
+    /api/v1/market/indices '/api/v1/market/ranking?limit=6'; do
     test "$(curl -fsS --max-time 4 "$base$path")" = "$path"
 done
-for path in /actuator/health /api/v1/auth/csrf /swagger-ui/index.html /api/v1/quotes/invalid; do
+for path in /actuator/health /api/v1/auth/csrf /swagger-ui/index.html /api/v1/quotes/invalid \
+    /api/v1/market /api/v1/market/rankings /api/v1/market/indices/extra; do
     test "$(curl -sS -o /dev/null -w '%{http_code}' "$base$path")" = 404
 done
 test "$(curl -sS -X POST -o /dev/null -w '%{http_code}' "$base/api/v1/quotes/005930")" = 405
+for endpoint in indices ranking; do
+    for method in POST PUT DELETE OPTIONS; do
+        test "$(curl -sS -X "$method" -o /dev/null -w '%{http_code}' "$base/api/v1/market/$endpoint")" = 405
+    done
+done
 # The mock keeps the connection open for five seconds.
 python3 - "$base" <<'PY'
 import sys, urllib.request
