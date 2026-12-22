@@ -9,3 +9,6 @@ backend.env
 *.key
 letsencrypt/
 .imhear-tls*/
+
+collector.env
+__pycache__/

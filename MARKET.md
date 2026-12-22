@@ -1,0 +1,82 @@
+# 개발 서버 키움 모의 시세
+
+기본 `compose.yaml`에 `compose.market.yaml`을 겹쳐 실행한다. 기존 인증·주문·프록시 설정은 유지한다.
+수집기 한 개가 여러 종목을 구독한다. 팀원은 동일한 조회 API를 사용한다. 개인 주문·계좌 키는 사용하지 않는다.
+
+## 사전 준비
+
+1. DATA #49를 포함한 검증된 커밋의 Dockerfile로 서버 아키텍처에 맞는 이미지를 빌드한다.
+   개발 EC2의 로컬 Docker에 준비한 후 INFRA의 기존 `.env`에
+   `MARKET_DATA_IMAGE=imhear-market-data:<검증한 커밋 SHA>` 한 줄을 추가한다.
+   기존 `.env`를 다시 생성하지 않는다. Redis 비밀번호는 기존 초기화 도구가 생성하는 hex 형식을 사용한다.
+2. 키움 모의 API의 허용 IP에 서버의 실제 외부 송신 IP를 등록한다. 같은 키를 사용하는 다른 수집기를 먼저 정지한다.
+3. 프로젝트 루트에서 아래를 실행한다. 기존 backend.env는 접근 권한을 유지해 별도 보관한다.
+
+```bash
+mountpoint /data && sudo install -d -o 10001 -g 10001 -m 700 /data/market-captures
+test -e collector.env || install -m 600 collector.env.example collector.env
+test -e backend.env || install -m 600 backend.env.example backend.env
+```
+
+`collector.env`에 서버용 키 한 세트와 수집할 6자리 종목 코드 1~10개를 설정한다.
+기본 예시 수집 창은 서울 시각 08시 50분부터 15시 40분 전까지다. 거래소 공지에 맞게 조정한다.
+임시 휴장일은 `MARKET_EXTRA_CLOSED=YYYY-MM-DD,YYYY-MM-DD` 형식으로 추가한다.
+한 서버에서 동일한 캡처 디렉터리의 파일 잠금으로 중복 구독을 차단한다. 원문과 환경 파일은 공유하지 않는다.
+
+## 초기화와 기동
+
+`backend.env.example`의 시세 관련 항목만 기존 backend.env에 반영한다. 기능 스위치 세 개는 준비가 끝날 때까지 false로 둔다.
+`MARKET_DB_PASSWORD`와 `QUOTE_EVENTS_DB_PASSWORD`에는 서로 다른 32바이트 난수를 64자리 hex로 넣는다.
+전용 사용자는 각각 `imhear_market_read`, `imhear_quote_consumer`로 지정한다.
+이벤트 DB URL과 그룹, 데이터셋은 예시와 맞춘다. 설정 전체를 터미널이나 CI 로그에 출력하지 않는다.
+
+```bash
+market_compose() {
+    sudo docker compose -f compose.yaml -f compose.market.yaml "$@"
+}
+mountpoint /data &&
+market_compose --profile backend config -q &&
+market_compose up -d --wait --wait-timeout 180 mysql redis kafka &&
+market_compose run --rm --no-deps market-init &&
+sudo bash scripts/market-accounts.sh &&
+market_compose up -d --wait --wait-timeout 180 market-collector
+```
+
+초기화는 DATA의 마이그레이션과 두 Kafka 토픽을 준비한다. 이후 기동 시에도 초기화 성공을 확인한다.
+계정 스크립트는 최초 생성 후 기존 암호를 변경하지 않는다. 두 사용자 로그인이 실패하면 접속 정보와 기존 계정을 대조한다.
+조회 계정에는 최신가·분봉·전일 종가 SELECT만 부여한다. 이벤트 계정은 전용 DB에서만 Flyway와 이벤트 처리를 수행한다.
+
+수집 환경을 확인한 후 `backend.env`의 `MARKET_PIPELINE_ENABLED`, `QUOTE_EVENTS_ENABLED`,
+`QUOTE_STREAM_ENABLED`를 모두 true로 바꾼다. 단일 SSE 게이트웨이만 사용한다.
+기존 배포 이미지 태그를 확인한 뒤 백엔드만 재기동한다. 기동 중 일시적인 API 중단이 발생한다.
+
+```bash
+sudo docker compose --profile backend config -q &&
+sudo docker compose up -d --no-deps --pull never --wait --wait-timeout 240 backend &&
+curl -fsS http://127.0.0.1:8080/actuator/health
+market_compose ps -a
+curl -fsS http://127.0.0.1:8080/api/v1/quotes/005930
+curl -N http://127.0.0.1:8080/api/v1/quotes/005930/stream
+```
+
+## 운영 확인과 복구
+
+- 장중 현재가의 dataset, asOf, status를 확인하고 SSE snapshot 이후 새 quote.updated가 오는지 확인한다.
+  프록시와 브라우저에서 같은 종목의 시각과 가격도 대조한다. 장외 대기나 heartbeat는 체결 검증이 아니다.
+- collector의 health는 스케줄러와 자식 프로세스 상태만 의미한다. 개장 중 수신 공백은
+  `market_compose logs --tail 100 market-collector`와 최근 시세 기준 시각을 함께 본다.
+  DATA의 제한된 재접속이 소진되거나 인증·구독에 실패하면 그날은 자동 재실행하지 않는다.
+  원인을 해소한 뒤 `market_compose up -d --no-deps --force-recreate market-collector`로 다시 시작한다.
+- `market_compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --all-groups --describe`로 지연을 본다.
+  MySQL에서 `SELECT COUNT(*) FROM market_data.processing_outbox WHERE dataset='live-kiwoom-paper' AND sent_at IS NULL`로 대기 건수를 확인한다.
+- Docker 재기동 시 장기 서비스는 unless-stopped 정책을 따른다. 재부팅 후 마운트와 각 서비스 상태를 점검한다.
+  `df -h /data`, `sudo docker stats --no-stream`으로 캡처 누적과 자원 여유를 점검한다. 원문은 자동 삭제하지 않는다.
+- 복구 시 `market_compose stop market-collector` 후 잔여 이벤트 처리를 확인하고
+  `market_compose stop market-raw market-process market-outbox`를 실행한다. 백업한 backend.env를 복원한 뒤 위 백엔드 재기동 및 헬스체크를 반복한다.
+  DB·토픽·볼륨은 보존한다.
+
+## 로컬 회귀 검사
+
+DATA 환경에서 `python tests/market_session.py`로 거래일과 종료 처리를 검증한다.
+`MARKET_DATA_IMAGE=imhear-market-data:<태그> bash tests/market.sh`는 별도 Compose 프로젝트에서
+가짜 키와 임시 볼륨을 사용한다. 외부 통신과 실제 구독을 차단하고 초기화 재실행, DB 권한, Kafka 토픽과 서비스 기동을 검사한다.

@@ -142,3 +142,7 @@ curl -i http://127.0.0.1:8081/actuator/health
   이때 요청이 일시적으로 실패하거나 기존 SSE 연결이 끊길 수 있다.
 - 설정을 변경하면 `sudo docker compose exec nginx nginx -t && sudo docker compose exec nginx nginx -s reload`로 적용한다.
   프록시만 중지하려면 `sudo docker compose stop nginx`를 실행한다.
+
+## 키움 모의 시세
+
+[수집기·Worker 구성과 백엔드 연결](MARKET.md)은 별도 Compose 파일로 선택 실행한다.
