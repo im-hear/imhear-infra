@@ -5,7 +5,7 @@
 
 ## 사전 준비
 
-1. DATA #49를 포함한 검증된 커밋의 Dockerfile로 서버 아키텍처에 맞는 이미지를 빌드한다.
+1. DATA #49와 #50을 포함한 검증된 커밋의 Dockerfile로 서버 아키텍처에 맞는 이미지를 빌드한다.
    개발 EC2의 로컬 Docker에 준비한 후 INFRA의 기존 `.env`에
    `MARKET_DATA_IMAGE=imhear-market-data:<검증한 커밋 SHA>` 한 줄을 추가한다.
    기존 `.env`를 다시 생성하지 않는다. Redis 비밀번호는 기존 초기화 도구가 생성하는 hex 형식을 사용한다.
@@ -75,8 +75,45 @@ curl -N http://127.0.0.1:8080/api/v1/quotes/005930/stream
   `market_compose stop market-raw market-process market-outbox`를 실행한다. 백업한 backend.env를 복원한 뒤 위 백엔드 재기동 및 헬스체크를 반복한다.
   DB·토픽·볼륨은 보존한다.
 
+## 전일 종가 자동 등록 (#13)
+
+기본 기동에서는 `reference` 프로필을 제외한다. 서버 전용 모의 키가 준비되기 전에는
+기존 Worker만 운영한다. 별도 `reference.env` 없이 기본 구성을 검증할 수 있다.
+서버 전용 키와 허용 IP가 준비되면 다음 순서로 활성화한다.
+
+1. DATA develop의 `7b171c2` 또는 #50을 포함한 후속 커밋으로 빌드한 이미지에
+   `market-reference` 명령이 있는지 확인한다. 기존 `.env`의 `MARKET_DATA_IMAGE`를
+   검증한 태그로 고정하고 기존 MySQL 및 market-init 초기화 성공을 확인한다.
+2. 기존 `collector.env`의 서버 모의 키, `MARKET_SYMBOLS`, `MARKET_EXTRA_CLOSED`를
+   그대로 공유한다. 개인 키나 DB 암호를 이 파일에 추가하지 않는다.
+3. 전용 파일을 최초 한 번 생성하고 계정을 설정한다. 기존 암호는 자동으로 교체하지 않는다.
+   아래 명령은 앞에서 정의한 market_compose 함수를 사용한다.
+
+```bash
+test -e reference.env || (umask 077; set -C; printf 'MYSQL_PASSWORD=%s\n' "$(openssl rand -hex 32)" > reference.env)
+sudo bash scripts/market-reference-account.sh &&
+market_compose --profile reference config -q &&
+market_compose up -d --no-deps market-reference
+market_compose logs --tail 30 market-reference
+```
+
+MySQL 8.4에서 DATA의 `SELECT ... FOR UPDATE`는 SELECT와 INSERT만으로 실패한다.
+전용 계정은 `processing_reference`에 SELECT, INSERT 및 symbol 열의 UPDATE 권한만 갖는다.
+이 계정으로 종목 코드는 변경 가능하므로 인증 정보를 다른 프로세스와 공유하지 않는다.
+Worker는 기존 값을 변경하지 않으며 가격 수정·행 삭제 권한은 부여하지 않는다.
+
+- 매 거래일 한국 시간 08시 30분에 실행한다. 그 이후 재기동하면 당일분을 재검사한다.
+  주말·휴장일에는 조회하지 않는다. 등록된 값이 같으면 유지하며 충돌하면 실패를 기록한다.
+- 종목별 `registered`, `retry`, `failed` 로그를 확인한다. 당일 실패한 종목은 원인 해소 후
+  `market_compose run --rm --no-deps market-reference 005930`으로 다시 실행한다.
+  설정된 종목만 지정할 수 있다. 종목을 생략하면 예약 실행 모드가 되므로 주의한다.
+- 체결 수집과 별도로 재시작한다. 중단은 `market_compose stop market-reference`,
+  재개는 `market_compose up -d --no-deps market-reference`를 사용한다.
+  Docker 재시작 후 `market_compose --profile reference ps`와 당일 로그를 확인한다.
+- 당일 체결 후 현재가 API의 `previousCloseStatus=AVAILABLE`과 종목 상세의 등락 금액·등락률을 대조한다.
+
 ## 로컬 회귀 검사
 
-DATA 환경에서 `python tests/market_session.py`로 거래일과 종료 처리를 검증한다.
+DATA 환경에서 `python tests/market_session.py`와 `python tests/market_reference.py`로 거래일, 종료 처리와 예약 인자를 검증한다.
 `MARKET_DATA_IMAGE=imhear-market-data:<태그> bash tests/market.sh`는 별도 Compose 프로젝트에서
 가짜 키와 임시 볼륨을 사용한다. 외부 통신과 실제 구독을 차단하고 초기화 재실행, DB 권한, Kafka 토픽과 서비스 기동을 검사한다.

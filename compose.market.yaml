@@ -81,3 +81,25 @@ services:
       interval: 15s
       timeout: 5s
       retries: 2
+
+  market-reference:
+    <<: *worker
+    profiles: [reference]
+    networks: [app, data]
+    env_file:
+      - ./collector.env
+      - path: ./reference.env
+        required: false
+    environment:
+      MARKET_PROVIDER: kiwoom
+      KIWOOM_ENV: paper
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: market_data
+      MYSQL_USER: imhear_market_reference
+    depends_on:
+      mysql: {condition: service_healthy}
+      <<: *initialized
+    volumes:
+      - ./scripts/market-reference.py:/app/market-reference.py:ro
+    entrypoint: [python, -u, /app/market-reference.py]

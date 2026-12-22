@@ -7,7 +7,7 @@ root=$(mktemp -d)
 project="imhear-market-test-$$"
 mkdir "$root/scripts"
 cp compose.yaml compose.market.yaml "$root/"
-cp scripts/market-{accounts.sh,session.py} "$root/scripts/"
+cp scripts/market-{accounts.sh,session.py,reference.py,reference-account.sh} "$root/scripts/"
 cp backend.env.example "$root/backend.env"
 cd "$root"
 export MYSQL_ROOT_PASSWORD=test MYSQL_PASSWORD=test POSTGRES_PASSWORD=test DOCUMENT_PG_PASSWORD=test REDIS_PASSWORD=test
@@ -42,6 +42,8 @@ services:
     volumes: !override [test-redis:/data]
   kafka:
     volumes: !override [test-kafka:/var/lib/kafka/data]
+  market-reference:
+    networks: !override [data]
   market-collector:
     networks: !override [data]
     volumes: !override
@@ -55,17 +57,20 @@ YAML
 compose() { docker compose -p "$project" -f compose.yaml -f compose.market.yaml -f isolated.yaml "$@"; }
 cleanup() {
     if [ "$?" -ne 0 ]; then compose logs --tail 8 market-init market-collector market-process market-raw market-outbox; fi
-    compose down --timeout 5 -v
+    compose --profile reference down --timeout 5 -v
     rm -rf "$root"
 }
 trap cleanup EXIT
 docker compose -f compose.yaml -f compose.market.yaml --profile backend config -q
-compose config --format json | python3 -c '
+# The opt-in worker must not be required by the ordinary profile.
+if compose config --services | grep -Fx market-reference; then exit 1; fi
+python3 -c 'import secrets; print("MYSQL_PASSWORD=" + secrets.token_hex(32))' > reference.env
+compose --profile reference config --format json | python3 -c '
 import json, sys
 services = json.load(sys.stdin)["services"]
 for name, svc in services.items():
     env = svc.get("environment", {})
-    assert ("KIWOOM_APP_SECRET" in env) == (name == "market-collector")
+    assert ("KIWOOM_APP_SECRET" in env) == (name in {"market-collector", "market-reference"})
     if name.startswith("market-"):
         assert not svc.get("ports") and "MYSQL_ROOT_PASSWORD" not in env
         assert set(svc["networks"]) == {"data"}
@@ -76,6 +81,33 @@ compose up -d --wait --wait-timeout 180 market-collector
 bash scripts/market-accounts.sh
 bash scripts/market-accounts.sh
 compose run --rm --no-deps market-init
+bash scripts/market-reference-account.sh
+bash scripts/market-reference-account.sh
+compose run --rm --no-deps market-reference 005930
+compose up -d --no-deps market-reference
+compose exec -T market-reference python - <<'PY'
+from datetime import date
+from imhear_market_data.alerts import set_reference
+from imhear_market_data.storage import connect
+from pymysql import MySQLError
+
+db = connect()
+for _ in range(2):
+    set_reference(db, "live-kiwoom-paper", "005930", date(2026,12,21), date(2026,12,18), 70000)
+with db.cursor() as cursor:
+    for sql in ("UPDATE processing_reference SET price=1 WHERE 1=0", "DELETE FROM processing_reference WHERE 1=0", "SELECT 1 FROM processing_latest LIMIT 0"):
+        try:
+            cursor.execute(sql)
+        except MySQLError as exc:
+            assert exc.args[0] in (1142, 1143)
+        else:
+            raise AssertionError("Reference account has excessive permissions")
+db.close()
+PY
+if compose run --rm --no-deps market-reference 999999; then
+    echo "Unexpected success for an unconfigured symbol" >&2
+    exit 1
+fi
 # Verify that an application credential cannot modify DATA tables.
 if sed -n 's/^MARKET_DB_PASSWORD=//p' backend.env | compose exec -T mysql sh -ec '
     read -r password
@@ -86,8 +118,8 @@ if sed -n 's/^MARKET_DB_PASSWORD=//p' backend.env | compose exec -T mysql sh -ec
     exit 1
 fi
 grep -q 'ERROR 1142' permission.log
-for service in market-collector market-process market-outbox market-raw; do
-    id=$(compose ps -q "$service")
+for service in market-reference market-collector market-process market-outbox market-raw; do
+    id=$(compose --profile reference ps -q "$service")
     test "$(docker inspect -f '{{.State.Running}}:{{.RestartCount}}' "$id")" = true:0
 done
 compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list > topics
