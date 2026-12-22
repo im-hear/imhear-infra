@@ -1,0 +1,83 @@
+# Opt-in overlay. Keep provider credentials out of the DB workers and backend.
+x-worker: &worker
+  image: ${MARKET_DATA_IMAGE:?pin the DATA image in .env}
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  networks: [data]
+  mem_limit: 160m
+  stop_grace_period: 45s
+  logging:
+    driver: local
+    options:
+      max-size: 10m
+      max-file: "3"
+
+x-store: &store
+  MYSQL_HOST: mysql
+  MYSQL_PORT: "3306"
+  MYSQL_DATABASE: market_data
+  MYSQL_USER: market_data
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD:?required}
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+
+x-ready: &ready
+  mysql: {condition: service_healthy}
+  kafka: {condition: service_healthy}
+
+services:
+  market-init:
+    <<: *worker
+    restart: "no"
+    environment: *store
+    depends_on: *ready
+    command: [market-process, --dataset, live-kiwoom-paper, init]
+
+  market-raw:
+    <<: *worker
+    environment: *store
+    depends_on: &initialized
+      market-init: {condition: service_completed_successfully}
+    command: [market-data, consume, --dataset, live-kiwoom-paper, --group, raw-kiwoom-paper]
+
+  market-process:
+    <<: *worker
+    environment:
+      <<: *store
+      # scripts/init-env.sh generates a hex password, safe in the URL.
+      REDIS_URL: redis://:${REDIS_PASSWORD:?required}@redis:6379/0
+    depends_on:
+      <<: *initialized
+      redis: {condition: service_healthy}
+    command: [market-process, --dataset, live-kiwoom-paper, consume, --group, processing-kiwoom-paper]
+
+  market-outbox:
+    <<: *worker
+    environment: *store
+    depends_on: *initialized
+    command: [market-process, --dataset, live-kiwoom-paper, outbox]
+
+  market-collector:
+    <<: *worker
+    networks: [app, data]
+    env_file: [./collector.env]
+    environment:
+      MARKET_PROVIDER: kiwoom
+      KIWOOM_ENV: paper
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      market-raw: {condition: service_started}
+      market-process: {condition: service_started}
+      market-outbox: {condition: service_started}
+    volumes:
+      - ./scripts/market-session.py:/app/market-session.py:ro
+      - type: bind
+        source: /data/market-captures
+        target: /captures
+        bind: {create_host_path: false}
+    command: [python, -u, /app/market-session.py]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/session-ready').st_mtime>45)"]
+      interval: 15s
+      timeout: 5s
+      retries: 2
